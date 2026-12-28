@@ -66,19 +66,10 @@ int main(int argc, char **argv)
     printf("spf=%u\n",spf);
 
     /* decoder (rate-sized workspace) */
-    void *ws = malloc(lhdc_dec_get_workspace_size(sr, 5));
+    void *ws = calloc(1, lhdc_dec_get_workspace_size(sr, 5));   /* must be zeroed */
     lhdc_dec_config_t cfg={.sample_rate=sr,.bit_depth=bps,.frame_duration=5,
                            .channels=ch,.max_frame_bytes=16384,.lossless_enable=0};
     lhdc_decoder_t *dec=lhdc_dec_init(ws,&cfg);
-    /* Low-freq diag: toggle decode-path options from env to localize the sub-35Hz
-     * artifact. LHDC_OLA/SNS/REF/REV -> lhdc_diag_set_one("ola"/"sns"/"ref"/"rev"). */
-    { extern int lhdc_diag_set_one(const char*,int); const char*e;
-      if((e=getenv("LHDC_OLA"))) { lhdc_diag_set_one("ola",atoi(e)); printf("DIAG ola=%d\n",atoi(e)); }
-      if((e=getenv("LHDC_SNS"))) { lhdc_diag_set_one("sns",atoi(e)); printf("DIAG sns=%d\n",atoi(e)); }
-      if((e=getenv("LHDC_REF"))) { lhdc_diag_set_one("ref",atoi(e)); printf("DIAG ref=%d\n",atoi(e)); }
-      if((e=getenv("LHDC_REV"))) { lhdc_diag_set_one("rev",atoi(e)); printf("DIAG rev=%d\n",atoi(e)); }
-    }
-
     FILE *fin=fopen(inpath,"wb"), *fout=fopen(outpath,"wb");
     int32_t *inpcm=malloc(spf*ch*sizeof(int32_t));
     uint8_t *encbuf=malloc(16384);

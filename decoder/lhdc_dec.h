@@ -12,10 +12,6 @@ extern "C" {
 #define LHDC_DEC_VERSION_MINOR 0
 #define LHDC_DEC_VERSION_PATCH 0
 
-/* Diagnostic one-shot trace flag (see lhdc_dec.c). Set to 1 to log the first
- * decoded frame's leading-section values; the decoder clears it after logging. */
-extern volatile int g_lhdc_trace;
-
 /* Return codes */
 typedef enum {
     LHDC_DEC_OK                    =  0,
@@ -183,11 +179,13 @@ lhdc_dec_ret_t lhdc_dec_get_config(lhdc_decoder_t *dec, lhdc_dec_config_t *confi
  */
 const char *lhdc_dec_strerror(lhdc_dec_ret_t ret);
 
-/* Free the module-static KBD analysis window (call at decoder teardown). */
-void lhdc_dec_free_window(void);
+/* Where the decoder builds the time signals (2 * samples per channel words). Passing it to lhdc_dec_decode_frame as out_pcm saves a
+ * PCM buffer: the frame then stays valid until the next decode, flush or deinit call. */
+void *lhdc_dec_output(lhdc_decoder_t *dec);
 
-/* Release the second decode slot's scratch block (dual-core channel decode on the
- * classic ESP32). No-op on single-core/host builds. Call at decoder teardown. */
+/* Obsolete, kept for source compatibility: the decoder has no global buffers and no trace output any more. */
+extern volatile int g_lhdc_trace;
+void lhdc_dec_free_window(void);
 void lhdc_dec_free_slot_scratch(void);
 
 #ifdef __cplusplus

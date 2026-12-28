@@ -470,23 +470,13 @@ endif()
 if(CONFIG_BT_A2DP_LHDCV5_DECODER)
     list(APPEND bluedroid_host_priv_include_dirs "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5")
     list(APPEND bluedroid_host_srcs
-        "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5/lhdc_bit_reader.c"
         "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5/lhdc_dec.c"
-        "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5/lhdc_entropy_dec.c"
-        "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5/lhdc_imdct.c"
-        "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5/lhdc_sns_synth.c"
+        "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5/lhdc_kernels.c"
         "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5/lhdc_tables.c"
-        "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5/lhdc_diag_config.c"
+        "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5/lhdc_loops_lx6.S"
+        "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5/lhdc_fft_lx6.S"
         "${CMAKE_CURRENT_LIST_DIR}/stack/a2dp/a2dp_vendor_lhdcv5.c"
         "${CMAKE_CURRENT_LIST_DIR}/stack/a2dp/a2dp_vendor_lhdcv5_decoder.c")
-    set_source_files_properties(
-        "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5/lhdc_bit_reader.c"
-        "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5/lhdc_dec.c"
-        "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5/lhdc_entropy_dec.c"
-        "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5/lhdc_imdct.c"
-        "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5/lhdc_sns_synth.c"
-        "${CMAKE_CURRENT_LIST_DIR}/external/lhdc-v5/lhdc_tables.c"
-        PROPERTIES COMPILE_OPTIONS "-O3")
 endif()
 
 if(CONFIG_BT_A2DP_AAC_DECODER)

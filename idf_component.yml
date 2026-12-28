@@ -1,4 +1,4 @@
-version: "1.0.0"
+version: "1.1.0"
 description: >-
   LHDC V5 software decoder for ESP-IDF. Decodes Bluetooth LHDC hi-res audio
   (44.1 / 48 / 96 / 192 kHz, 16- and 24-bit) to interleaved PCM in real time.

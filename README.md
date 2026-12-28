@@ -24,10 +24,10 @@ reconstructs interleaved stereo PCM.
 8. [Memory model](#memory-model)
 9. [How the decode pipeline works](#how-the-decode-pipeline-works)
 10. [Integrating into an ESP-IDF A2DP sink](#integrating-into-an-esp-idf-a2dp-sink)
-11. [192 kHz / PSRAM build](#192-khz--psram-build)
+11. [192 kHz](#192-khz)
 12. [Testing](#testing)
 13. [Verification results](#verification-results)
-14. [Performance & Xtensa tuning](#performance--xtensa-tuning)
+14. [Performance](#performance)
 15. [Diagnostics](#diagnostics)
 16. [Troubleshooting](#troubleshooting)
 17. [Limitations](#limitations)
@@ -39,13 +39,16 @@ reconstructs interleaved stereo PCM.
 
 - **Sample rates:** 44.1 kHz, 48 kHz, 96 kHz, 192 kHz
 - **Bit depths:** 16-bit and 24-bit (24-bit is emitted in a 32-bit-aligned container)
-- **Target bitrates:** 256, 400, 500, 900 kbps, and Auto Bit Rate
+- **Target bitrates:** 64 to 1000 kbps, and Auto Bit Rate
 - **Channels:** stereo (direct L/R) and mono
 - **Frame duration:** 5 ms
+- **192 kHz / 24-bit / 1000 kbps takes 25 % of one ESP32 core**, without PSRAM and without a
+  second core
+- 8 to 27 KB of RAM while a stream is open, nothing afterwards; no code or tables in IRAM
 - Fully float pipeline: FAC range decoder -> Rice -> mantissa bit-plane -> SNS synthesis ->
   inverse quantization -> fast LD-IMDCT -> windowed overlap-add
-- Tuned for Xtensa LX6: hot paths in IRAM, single-precision FPU throughout, no integer
-  divide in the range-coder inner loop, FFT-based IMDCT (no O(N^2) transform)
+- The inner loops exist twice with the same results: portable C, and assembly scheduled for the
+  Xtensa LX6 of the original ESP32
 - Self-contained: the decoder math has no ESP-IDF dependency and builds on a host PC too
 
 ### Real-time support matrix
@@ -55,21 +58,15 @@ reconstructs interleaved stereo PCM.
 | 44.1 kHz    | yes    | yes    | yes, single core    | 480 |
 | 48 kHz      | yes    | yes    | yes, single core    | 480 |
 | 96 kHz      | yes    | yes    | yes, single core    | 960 |
-| 192 kHz     | yes    | yes    | requires PSRAM + dual-core (experimental) | 1920 |
-
-All five bitrate modes (256/400/500/900 kbps + Auto) decode correctly at every sample
-rate; real-time playback is solid at 44.1/48/96 kHz.
+| 192 kHz     | yes    | yes    | yes, single core    | 1920 |
 
 ---
 
 ## Hardware requirements
 
 - **ESP32** (classic, dual-core LX6), **ESP-IDF 5.x**.
-- For **192 kHz**: a module with **PSRAM** (e.g. **ESP32-WROVER**, N8R8). See
-  [192 kHz / PSRAM build](#192-khz--psram-build).
-- No PSRAM needed for 44.1 / 48 / 96 kHz.
-- The decoder math is portable C; it also compiles on a host (Linux/Android) for testing
-  via `-DLHDC_HOST_BUILD`.
+- 240 MHz. No PSRAM needed at any sample rate.
+- The decoder math is portable C; it also compiles on a host (Linux/Android/Windows) for testing.
 
 ---
 
@@ -79,16 +76,13 @@ rate; real-time playback is solid at 44.1/48/96 kHz.
 CMakeLists.txt       ESP-IDF component manifest — makes this repo a drop-in component
 idf_component.yml    Component-manager metadata (version, description)
 
-decoder/             Core decoder (portable C; no ESP-IDF dependency in the math)
-  lhdc_dec.c/.h         Public API, top-level frame decode, per-channel pipeline, gain/level
-  lhdc_dec_internal.h   Decoder struct, size limits, workspace layout
-  lhdc_entropy_dec.c/.h FAC range decoder + Rice quotient decode
-  lhdc_sns_synth.c/.h   SNS (spectral noise shaping) scalefactor synthesis
-  lhdc_imdct.c/.h       Fast inverse MDCT (FFT-based, sizes 480/960/1920)
-  lhdc_tables.c/.h      Band configs, synthesis windows, bitrate tables
-  lhdc_bit_reader.c/.h  64-bit-cache MSB-first bit reader
-  lhdc_diag_config.c/.h Optional runtime diagnostics (off by default)
-  imdct_const_tables.inc
+decoder/             Core decoder (no ESP-IDF dependency in the math)
+  lhdc_dec.c/.h         Public API, frame and channel decode, setup
+  lhdc_dec_internal.h   Decoder struct, allocator
+  lhdc_kernels.c/.h     The inner loops in portable C
+  lhdc_loops_lx6.S      Range decoder, bit plane, output loops for the ESP32 (Xtensa LX6)
+  lhdc_fft_lx6.S        Transform for the ESP32
+  lhdc_tables.c/.h, lhdc_fft_tables.inc   Band configs, window ramps, transform tables
 
 a2dp_integration/    Bluedroid A2DP-sink glue (ESP-IDF)
   a2dp_vendor_lhdcv5.c/.h            Codec capability / negotiation
@@ -161,7 +155,7 @@ idf_component_register(SRCS "main.c"
 
 That's it — `#include "lhdc_dec.h"` and the decoder API is available (see
 [Quick start](#quick-start)). The component compiles only the portable decoder in
-`decoder/`, pulls in just `log` / `esp_common` / `esp_timer`, and builds for the
+`decoder/`, pulls in just `heap` / `esp_rom` / `esp_hw_support`, and builds for the
 classic dual-core ESP32 (and any variant with enough internal RAM). The
 `a2dp_integration/` and `test/` folders are shipped for reference but are **not**
 part of the component build.
@@ -180,9 +174,9 @@ Decoding a raw LHDC V5 frame stream with the bare decoder API:
 #include "lhdc_dec.h"
 #include <stdlib.h>
 
-/* 1. Size and allocate the workspace for the negotiated rate (internal RAM on ESP32). */
+/* 1. Allocate the decoder struct. It must be zeroed before the first init. */
 size_t ws_size = lhdc_dec_get_workspace_size(48000 /* Hz */, 5 /* ms */);
-void  *ws      = malloc(ws_size);
+void  *ws      = calloc(1, ws_size);
 
 /* 2. Configure and initialize. config may be NULL to auto-detect from the bitstream. */
 lhdc_dec_config_t cfg = {
@@ -207,7 +201,8 @@ if (r == LHDC_DEC_OK) {
     /* `generated` samples per channel are now interleaved in `pcm`. */
 }
 
-/* 4. The workspace owns all decoder state; free it when done. */
+/* 4. Free the decoder's buffers, then the struct. */
+lhdc_dec_deinit(dec);
 free(ws);
 ```
 
@@ -222,15 +217,22 @@ until the payload is exhausted.
 All functions are declared in `decoder/lhdc_dec.h` and are C-linkage.
 
 ### `size_t lhdc_dec_get_workspace_size(uint32_t sample_rate, uint8_t frame_duration)`
-Returns the number of bytes the caller must allocate for the decoder workspace at the given
-rate. The work buffers are rate-sized (driven by the MDCT size), so 48 kHz needs far less
-than 96/192 kHz. `frame_duration` is in milliseconds (use `5`).
+Returns the size of the decoder struct the caller must allocate (a little over 100 bytes, the same for
+every format). The rate-sized work buffers are allocated by `lhdc_dec_init`.
 
 ### `lhdc_decoder_t *lhdc_dec_init(void *workspace, const lhdc_dec_config_t *config)`
-Initializes a decoder instance inside the caller-provided `workspace` (sized via
-`lhdc_dec_get_workspace_size`). `config` may be `NULL` to auto-detect the format from the
-first decoded frame. Returns an opaque handle, or `NULL` on failure. The handle lives
-entirely inside `workspace`; there is no separate free function — release the workspace.
+Initializes a decoder instance in the caller-provided `workspace` and allocates its work buffers
+(see [Memory model](#memory-model)). The workspace must be zeroed before the first call; calling
+it again for another format frees the old buffers first. With `config == NULL` the format is
+48 kHz / 24-bit stereo. Returns `NULL` when memory runs out.
+
+### `void lhdc_dec_deinit(lhdc_decoder_t *dec)`
+Frees the work buffers. The workspace itself belongs to the caller.
+
+### `void *lhdc_dec_output(lhdc_decoder_t *dec)`
+The decoder's own output area. Pass it to `lhdc_dec_decode_frame` as `out_pcm` and the frame is
+built in place, without another PCM buffer (7.7 KB at 192 kHz). It stays valid until the next
+decode, flush or deinit call.
 
 ### `lhdc_dec_ret_t lhdc_dec_decode_frame(...)`
 ```c
@@ -300,22 +302,21 @@ Populated by `lhdc_dec_decode_frame` when `info != NULL`: `frame_index`,
 
 ## Memory model
 
-- The decoder keeps **all** state (struct + every per-frame buffer) inside the single
-  `workspace` block you pass to `lhdc_dec_init`. There is no hidden heap allocation in the
-  steady-state decode path.
-- Workspace size is rate-driven (grow-only if you reuse one decoder across rate switches):
+- `lhdc_dec_init` allocates six buffers with `heap_caps_malloc` (internal RAM; `malloc` on a
+  PC), the largest 7.7 KB, so a fragmented heap is no problem. `lhdc_dec_deinit` frees them all.
+  There are no static buffers and no allocations while decoding.
 
-  | Rate | MDCT | Approx. workspace |
-  |------|:----:|:-----------------:|
-  | 44.1 / 48 kHz | 480 | ~10 KB |
-  | 96 kHz | 960 | ~18 KB |
-  | 192 kHz | 1920 | ~32.5 KB |
+  | Rate | MDCT | RAM while a stream is open |
+  |------|:----:|:--------------------------:|
+  | 44.1 / 48 kHz | 480 | 7.7 KB |
+  | 96 kHz | 960 | 14.2 KB |
+  | 192 kHz | 1920 | 27.2 KB |
 
-- On the ESP32, allocate the workspace in **internal** RAM (`MALLOC_CAP_INTERNAL`). The hot
-  buffers are read/written per sample; placing them in PSRAM would slow decode badly.
-- The fast IMDCT twiddle tables are allocated separately (lazily, per active size) and must
-  also stay in internal RAM for the same reason. They are freed automatically when you
-  reconfigure to a different rate.
+- Each stage reads one work area and writes another one, so the symbols, the spectrum, both FFT
+  stages, the time signals and the output share three areas (the comment at the top of
+  `lhdc_dec.c` shows how).
+- The transform tables are copied to RAM while a stream is open: from flash they would compete
+  with the code for the 32 KB cache of the core. All other tables and the code stay in flash.
 
 ---
 
@@ -340,12 +341,10 @@ A 5 ms LHDC V5 frame carries two independently-coded channels. Each channel is d
 The two channels are then interleaved to stereo PCM.
 
 ### IMDCT internals
-The fast IMDCT factors the N/4-point FFT as a four-step transform: a radix-2 stage
-(8/16/32-point for N = 480/960/1920) followed by a 15-point stage implemented as a 3x5
-Cooley-Tukey DFT. A one-shot self-test at init validates each fast path against a direct
-cosine-formula reference; if it fails (e.g. out-of-memory for the twiddle tables) the
-decoder falls back to the slow reference IMDCT rather than producing wrong output. Watch
-the init log line `IMDCT-<N> self-test: fast=ENABLED maxdiff=...` to confirm the fast path.
+The inverse MDCT uses an N/4-point complex FFT with rotations before and after it, factored into
+a radix-2 part (8/16/32 points for N = 480/960/1920) and a 15-point part (3 x 5). The synthesis
+window has low overlap: 63 % of its coefficients are exactly 0 or 1, so only the two slopes are
+multiplied, and only the part of the last frame that is not zero is kept.
 
 ---
 
@@ -417,32 +416,13 @@ in the decode path.
 
 ---
 
-## 192 kHz / PSRAM build
+## 192 kHz
 
-192 kHz is twice the per-second work of 96 kHz, and hits two limits on a stock ESP32:
-
-- **RAM:** the ~32.5 KB workspace plus IMDCT tables don't fit alongside the Bluetooth stack
-  in internal SRAM on a WROOM. The fix is PSRAM (WROVER): route the Bluedroid **host** and
-  large ring buffers to PSRAM, freeing internal SRAM for the decoder's hot buffers.
-- **CPU:** a single core is at the edge for 192 kHz, so high bitrates outrun real time on
-  one core. The path to smooth 192 kHz is a **dual-core stereo split** (decode L and R on
-  separate cores), which only becomes feasible once PSRAM has freed the internal SRAM for
-  the second channel's buffers. Treat 192 kHz as experimental until that split is in place.
-
-PSRAM `sdkconfig` settings used (ESP32-WROVER, chip rev >= 3):
-```
-CONFIG_SPIRAM=y
-CONFIG_SPIRAM_MODE_QUAD=y
-CONFIG_SPIRAM_TYPE_AUTO=y
-CONFIG_SPIRAM_SPEED_40M=y
-CONFIG_SPIRAM_BOOT_INIT=y
-CONFIG_SPIRAM_USE_MALLOC=y
-CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y   # move Bluedroid host to PSRAM
-CONFIG_ESP32_REV_MIN_3=y                   # rev>=3: drops the PSRAM cache workaround (frees IRAM)
-```
-`CONFIG_ESP32_REV_MIN_3` is important: on rev < 3 the PSRAM cache workaround forces a large
-block of libc into IRAM and overflows it. Setting the minimum revision to 3 (valid on a
-v3.x chip) removes the workaround and reclaims that IRAM. 44.1/48/96 kHz need none of this.
+192 kHz / 24-bit plays on a plain ESP32 without PSRAM, on one core. The first versions of this
+decoder needed 84 % of a core at 1000 kbps and more RAM than a WROOM module had left next to
+Bluedroid; earlier advice about PSRAM and splitting the channels over both cores no longer
+applies. What matters now is the sink around the decoder: see
+[Sink-side requirements](#sink-side-requirements-that-are-not-the-decoders-job).
 
 ---
 
@@ -458,10 +438,8 @@ included). Build it with the Android NDK against the decoder sources:
 
 ```sh
 aarch64-linux-android21-clang test/lhdc_roundtrip.c \
-    decoder/lhdc_dec.c decoder/lhdc_entropy_dec.c decoder/lhdc_sns_synth.c \
-    decoder/lhdc_imdct.c decoder/lhdc_tables.c decoder/lhdc_bit_reader.c \
-    decoder/lhdc_diag_config.c \
-    -DLHDC_HOST_BUILD -Idecoder -ldl -lm -o lhdc_roundtrip
+    decoder/lhdc_dec.c decoder/lhdc_kernels.c decoder/lhdc_tables.c \
+    -Idecoder -ldl -lm -o lhdc_roundtrip
 ```
 
 Run on a device that has `liblhdcv5.so`:
@@ -498,90 +476,74 @@ Validated by phone-encoder round-trip (real `liblhdcv5.so`) and on-device playba
 - **THD (tone in -> tone out):** ~-64 dB across 44.1/48/96/192 kHz and both bit depths
   (uniform at the lossy quantization floor, including the low bass region that used to
   distort).
-- **IMDCT self-tests** (480 / 960 / 1920) pass against the cosine-formula reference.
-- **On-device (ESP32):** 44.1 / 48 / 96 kHz play clean and glitch-free in real time at all
-  bitrates (256 k -> 900 k + Auto).
+- **On-device (ESP32):** all sample rates play in real time at all bitrates.
+- **The current version gives the same PCM as the one before it**, bit for bit: compared on the
+  ESP32 with 192 streams of all sample rates, bit depths and bitrates from 64 to 1000 kbps
+  (music-like mix, dense stress signals, very short frames; stereo and mono).
 
 | Sample rate | Bit depth | 256k | 400k | 500k | 900k | Auto | Result |
 |-------------|:---------:|:----:|:----:|:----:|:----:|:----:|--------|
 | 44.1 kHz | 16/24 | ok | ok | ok | ok | ok | clean, real-time |
 | 48 kHz   | 16/24 | ok | ok | ok | ok | ok | clean, real-time |
 | 96 kHz   | 24    | ok | ok | ok | ok | ok | clean, real-time |
-| 192 kHz  | 24    | decodes | decodes | decodes | decodes | decodes | correct PCM; needs PSRAM + dual-core for real-time |
+| 192 kHz  | 24    | ok | ok | ok | ok | ok | clean, real-time |
 
 ---
 
-## Performance & Xtensa tuning
+## Performance
 
-At 96 kHz on the ESP32 @ 240 MHz, decode is roughly 1.2 ms per channel per 5 ms frame,
-split approximately: entropy ~38%, IMDCT ~a quarter, and the remaining
-mantissa/SNS/overlap work the rest — comfortably within budget on one core.
+Original ESP32 at 240 MHz, one core, everything running from flash (80 MHz DIO; set
+`CONFIG_ESPTOOLPY_FLASHFREQ_80M=y`, cache misses take twice as long at 40 MHz), 24-bit music-like signal.
+Share of one core, previous version → now:
 
-Xtensa LX6-specific optimizations applied:
-- Hot functions (`fac_decode`, Rice/mantissa, IMDCT, overlap-add, inverse-quant) are placed
-  in IRAM to avoid flash-cache stalls under Bluetooth interrupts.
-- Single-precision FPU throughout; no `double`, no transcendental calls in per-sample loops
-  (the gain step uses one `exp2f` per channel; SNS gains are table lookups).
-- The FAC range coder avoids the per-symbol integer divide using the identity
-  `floor(code/r) >= c  <=>  code >= r*c` (Xtensa has no fast hardware divide).
-- The IMDCT is FFT-based (no O(N^2) transform); the 15-point DFT stage uses a 3x5
-  Cooley-Tukey factorization, and bit-width counts use the `NSAU` (count-leading-zeros)
-  instruction.
-- Twiddle tables live in DRAM/IRAM (never flash) because they are read thousands of times
-  per frame.
-- The synthesis window is **structured, not streamed**. It is a low-overlap design in which
-  63% of the coefficients are exactly `0.0` or exactly `1.0`, and the second half is the
-  first half reversed (`w[N-1-n] == w[n]` bit-exactly for N = 480/960/1920). Overlap-add
-  therefore multiplies only across the transition ramp -- 352 of 960 samples at 192 kHz --
-  and the zero/unity runs become `memcpy`/`memset`/plain adds. Only the ramp needs to be
-  resident (1408 B at 192 kHz instead of a 7680 B window), and it is copied into DRAM so
-  the per-frame overlap-add performs **no flash accesses at all**. The structure is verified
-  against the actual table at runtime; if a window ever fails the check the decoder falls
-  back to the general loop, so the optimization can cost speed but never correctness.
-- The component builds at `-O3` regardless of the project's global optimization level
-  (see `CMakeLists.txt`). Measured on a 240 MHz classic ESP32 at 192 kHz/24-bit: IMDCT
-  795 us -> 626 us per channel, whole frame 2545 us -> 2163 us.
+| Stream | Core load | Worst frame of 5 ms |
+|---|---|---|
+| 192 kHz / 1000 kbps | 84 % → **25 %** | 5.2 → 1.9 ms |
+| 192 kHz / 900 kbps | 81 % → 24 % | 4.2 → 1.6 ms |
+| 192 kHz / 400 kbps | 59 % → 18 % | 3.5 → 1.2 ms |
+| 96 kHz / 1000 kbps | 49 % → 14 % | 2.9 → 1.0 ms |
+| 48 kHz / 1000 kbps | 32 % → 9 % | 1.9 → 0.6 ms |
 
-### Where the time goes (192 kHz / 24-bit, classic ESP32 @ 240 MHz)
+The decoder takes 35 KB of flash (55 KB before) and no IRAM (its hot functions were in IRAM
+before).
 
-Per channel, per 5 ms frame, measured on-device with dense program material:
+What makes it fast:
 
-| stage | us | notes |
-|---|---:|---|
-| entropy (FAC range coder) | ~380 | scales with **bitrate**, not sample rate |
-| IMDCT (N=1920 fast path) | ~440 | four-step FFT, tables in DRAM |
-| inverse quantize + SNS | ~150 | one `exp2f`, then table lookups |
-| mantissa plane | ~98 | batched 4-byte bit-field reads |
-| window + overlap-add | ~40 | structured window (was ~326 before) |
-| header + SNS side info | ~22 | |
+- **Range decoder:** the adaptive model lives in registers. The three frequencies and their
+  rescale limits are packed into two words, and the symbol that leaves the window is read back
+  from the output instead of a history buffer.
+- **Mantissa plane, inverse quantization and band gain** are one pass over the coefficients, and
+  zeros above the last coded coefficient are never touched.
+- **Transform:** the FFT stages, rotations and the overlap work in place and read their tables in
+  sequence.
+- **Loops scheduled for the LX6 pipeline:** a load is usable three cycles later, a product two,
+  a taken branch costs three to four cycles, multiply-add takes one instruction. The most
+  frequent case always falls through.
+- **Flash cache:** a miss costs about 490 cycles. The loops are small and next to each other,
+  and constants come from tables, not from literals in the code area.
 
-Both channels run sequentially on one core, so a frame costs roughly twice these
-figures. Note the classic ESP32 has only ~82-135 KB of *byte-addressable* DRAM
-depending on the module, and it is the same pool the Bluetooth media allocator draws
-from -- see [Memory model](#memory-model) before sizing an output ring alongside this
-decoder at 192 kHz.
+On other processors the C versions in `lhdc_kernels.c` are used. They do the same operations, but
+a compiler may merge a multiplication and an addition into one instruction with one rounding, so
+the last bit of a float can differ between platforms (about -140 dB, below 24-bit resolution).
 
 ---
 
 ## Diagnostics
 
-- `extern volatile int g_lhdc_trace;` (in `lhdc_dec.h`) — set to `1` to log the first
-  decoded frame's leading-section values; the decoder clears it after one frame.
-- `lhdc_diag_config.h` exposes optional runtime switches (e.g. forcing the reference IMDCT,
-  SNS direction) that default to off and are intended for bring-up only.
+- `lhdc_dec_latency_stats()` returns frame count, average and worst decode time, frames over
+  budget and the size of the worst frame since the last reset. The decoder only counts; call it
+  from a low-priority task.
+- `g_lhdc_trace`, `lhdc_dec_free_window()` and `lhdc_dec_free_slot_scratch()` are kept for source
+  compatibility and do nothing. The bring-up switches of `lhdc_diag_config.h` are gone.
 
 ---
 
 ## Troubleshooting
 
-- **`decode_packet null guard (dec=0x0)` / no audio:** the workspace allocation failed —
-  the heap is too fragmented for the (contiguous) workspace block. At 192 kHz this means
-  you need PSRAM and should allocate the workspace early/once. See
-  [192 kHz / PSRAM build](#192-khz--psram-build).
-- **Slowed-down / "slow-motion" audio at high bitrate:** CPU starvation — the decoder is
-  correct but isn't keeping up on a single core. This is the 192 kHz dual-core case.
-- **`IMDCT-<N> self-test: fast=DISABLED`:** the fast IMDCT tables couldn't allocate; the
-  decoder fell back to the slow reference path (correct but far slower). Free internal RAM.
+- **`decode_packet null guard (dec=0x0)` / no audio:** the decoder could not allocate its
+  buffers. It needs up to 27 KB of internal RAM in blocks of at most 7.7 KB.
+- **Slowed-down / "slow-motion" audio at high bitrate:** CPU starvation. Check that the clock is
+  240 MHz and that no task of higher priority occupies the decoder's core.
 - **Clicks/pops on codec switch:** flush the decoder (`lhdc_dec_flush`) and ramp the output
   on a reconfigure so the IMDCT overlap history doesn't smear across the discontinuity.
 
@@ -589,7 +551,6 @@ decoder at 192 kHz.
 
 ## Limitations
 
-- 192 kHz is experimental: correct but not real-time on a single core (see above).
 - Frame duration is 5 ms (LHDC V5's stream duration); 7.5/10 ms enums exist but the live
   path is the 5 ms framing.
 - `lossless_enable` is reserved.

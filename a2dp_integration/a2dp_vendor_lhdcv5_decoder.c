@@ -8,8 +8,6 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "lhdc_dec.h"
-#include "lhdc_entropy_dec.h"
-#include "lhdc_imdct.h"
 #include "osi/allocator.h"
 #include "stack/a2dp_vendor_lhdcv5.h"
 #include "stack/a2dp_vendor_lhdcv5_decoder.h"
@@ -88,20 +86,10 @@ bool a2dp_lhdcv5_decoder_init(decoded_data_callback_t decode_callback) {
 }
 
 void a2dp_lhdcv5_decoder_cleanup(void) {
-    /* Release the lazily-allocated fast-IMDCT tables (480 ~4.2 KB, 960 ~15 KB)
-     * and the entropy FAC models (~6 KB) since LHDC is going away — so none of
-     * the decoder's scratch lingers in DRAM while LDAC/SBC is the active codec. */
-    lhdc_imdct_free_960();
-    lhdc_imdct_free_480();
-    lhdc_imdct_free_1920();   /* 192k tables (missed before -> leaked at 192 kHz) */
-    lhdc_imdct_free_cos();    /* reference-IMDCT cosine table (~30 KB, was never freed) */
-    lhdc_dec_free_window();   /* KBD window (was only freed on rate change) */
-    lhdc_dec_free_slot_scratch(); /* 2nd core's decode scratch (dual-core channel decode) */
-    lhdc_entropy_free();
     tA2DP_LHDCV5_DECODER_CB *cb = s_lhdc_cb;
     if (!cb) return;
     if (cb->decoder) {
-        lhdc_dec_deinit(cb->decoder);   /* split-workspace: free the rate-sized work buffers */
+        lhdc_dec_deinit(cb->decoder);   /* frees all buffers of the decoder; it keeps no others */
         cb->decoder = NULL;
     }
     if (cb->workspace) {
@@ -202,7 +190,6 @@ void a2dp_lhdcv5_decoder_configure(const uint8_t* p_codec_info) {
     LHDCV5_LOGI("decoder configured: sr=%d depth=%d ch=%d dur=%d",
                 (int)config.sample_rate, (int)config.bit_depth,
                 (int)config.channels, (int)config.frame_duration);
-    g_lhdc_trace = 0;   /* verbose per-frame decode trace off (was 6 for bring-up) */
 }
 
 ssize_t a2dp_lhdcv5_decoder_decode_packet_header(BT_HDR* p_buf) {

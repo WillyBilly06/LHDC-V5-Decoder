@@ -6,37 +6,27 @@
 #
 # Only the portable decoder in `decoder/` is compiled here. The files under
 # `a2dp_integration/` are reference glue for a Bluedroid A2DP sink (they patch
-# the BT stack, so they are NOT built as part of this component — see README),
+# the BT stack, so they are NOT built as part of this component - see README),
 # and `test/` is host-only tooling.
+#
+# All code and constant tables stay in flash. The .S files hold the inner loops
+# for the Xtensa core of the ESP32; on other processors they are empty and the
+# C versions in lhdc_kernels.c are used.
 idf_component_register(
     SRCS
-        "decoder/lhdc_bit_reader.c"
         "decoder/lhdc_dec.c"
-        "decoder/lhdc_diag_config.c"
-        "decoder/lhdc_entropy_dec.c"
-        "decoder/lhdc_imdct.c"
-        "decoder/lhdc_sns_synth.c"
+        "decoder/lhdc_kernels.c"
         "decoder/lhdc_tables.c"
+        "decoder/lhdc_loops_lx6.S"
+        "decoder/lhdc_fft_lx6.S"
     INCLUDE_DIRS
         "decoder"
     PRIV_REQUIRES
-        log            # esp_log.h  (ESP_LOGx)
-        esp_common     # esp_attr.h (IRAM_ATTR for the hot decode paths)
-        esp_timer      # esp_timer.h
-        heap           # esp_heap_caps.h (work buffers are allocated per rate)
-        freertos       # only when LHDC_DEC_DUAL_CORE is enabled in lhdc_dec_slot.h
+        esp_hw_support # esp_cpu.h, cycle counter for lhdc_dec_latency_stats()
+        esp_rom        # esp_rom_sys.h, processor clock
+        heap           # esp_heap_caps.h, buffers in internal memory
 )
 
-# Build the decode path at -O3 regardless of the project's global optimization
-# level. Measured on a 240 MHz classic ESP32 at 192 kHz/24-bit: the IMDCT alone
-# went 795 us -> 626 us per channel and the whole frame 2545 us -> 2163 us,
-# which is the difference between holding the 5 ms real-time budget and not.
-# These seven files are pure DSP with no I/O, so -O3's aggressive inlining and
-# loop transforms cost only flash, not correctness.
-foreach(lhdc_src
-        lhdc_bit_reader.c lhdc_dec.c lhdc_entropy_dec.c
-        lhdc_imdct.c lhdc_sns_synth.c lhdc_tables.c)
-    set_source_files_properties("decoder/${lhdc_src}"
-        TARGET_DIRECTORY ${COMPONENT_LIB}
-        PROPERTIES COMPILE_OPTIONS "-O3")
-endforeach()
+# The same optimization level in every project. -fwrapv: the entropy decoder
+# relies on wrapping integer arithmetic for damaged input.
+target_compile_options(${COMPONENT_LIB} PRIVATE $<$<COMPILE_LANGUAGE:C>:-std=gnu11 -fwrapv -O2>)
