@@ -343,7 +343,7 @@ The two channels are then interleaved to stereo PCM.
 ### IMDCT internals
 The inverse MDCT uses an N/4-point complex FFT with rotations before and after it, factored into
 a radix-2 part (8/16/32 points for N = 480/960/1920) and a 15-point part (3 x 5). The synthesis
-window has low overlap: 63 % of its coefficients are exactly 0 or 1, so only the two slopes are
+window has low overlap: 60 % of its coefficients are exactly 0 or 1, so only the two slopes are
 multiplied, and only the part of the last frame that is not zero is kept.
 
 ---
@@ -473,11 +473,13 @@ Validated by phone-encoder round-trip (real `liblhdcv5.so`) and on-device playba
   distortion on sub-~50 Hz tones and slow bass sweeps at 96/192 kHz, plus a level-scaling
   bug that clipped 192 kHz. Every sample rate and bit depth now reconstructs down to the
   codec's clean quantization floor.
-- **THD (tone in -> tone out):** ~-64 dB across 44.1/48/96/192 kHz and both bit depths
-  (uniform at the lossy quantization floor, including the low bass region that used to
-  distort).
+- **THD+N (tone in -> tone out):** -80 to -102 dB with 24-bit streams of a phone at about 400 kbps
+  (60 Hz to 17 kHz at -3 dBFS; 48, 96 and 192 kHz). Earlier versions stayed at -64 dB because their
+  synthesis window was an approximation. It is now the window of the encoder,
+  `sin(pi/2 * sin^2(pi/2 * (i + 0.5) / slope))` with slopes of 96, 192 and 384 samples, so only the
+  quantization of the encoder is left.
 - **On-device (ESP32):** all sample rates play in real time at all bitrates.
-- **The current version gives the same PCM as the one before it**, bit for bit: compared on the
+- **Apart from that window, the current version gives the same PCM as the one before it**, bit for bit: compared on the
   ESP32 with 192 streams of all sample rates, bit depths and bitrates from 64 to 1000 kbps
   (music-like mix, dense stress signals, very short frames; stereo and mono).
 
