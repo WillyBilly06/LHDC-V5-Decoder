@@ -1,8 +1,8 @@
-version: "1.1.0"
+version: "2.0.0"
 description: >-
   LHDC V5 software decoder for ESP-IDF. Decodes Bluetooth LHDC hi-res audio
   (44.1 / 48 / 96 / 192 kHz, 16- and 24-bit) to interleaved PCM in real time.
-  Portable C with no external dependencies; runs on the classic dual-core ESP32.
+  192 kHz / 1000 kbps takes a quarter of one ESP32 core and 27 KB of RAM. C and Xtensa LX6 assembly, no dependencies.
   Includes reference Bluedroid A2DP-sink integration glue and a host round-trip
   test harness.
 url: "https://github.com/WillyBilly06/LHDC-V5-Decoder"
